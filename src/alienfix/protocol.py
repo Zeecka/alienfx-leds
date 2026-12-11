@@ -29,9 +29,13 @@ EFFECTS = {
 TEMPO_MIN, TEMPO_MAX = 1, 30  # period: wave loops in ~0.6 s x tempo
 
 # Power button stores one color per power state (0x5b..0x60); the SDK
-# programs all six and so do we, so it keeps its color when asleep/off.
+# programs all six and so do we, so it keeps its color when asleep/off
+# unless the model has a sleep zone (role power-sleep).
 POWER_STATES = (0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60)
+BATTERY_STATES = (0x5E, 0x5F, 0x60)  # battery sleep, battery, battery critical (AlienFX-SDK order)
+SLEEP_STATES = (0x5B, 0x5E)  # AC sleep, battery sleep
 POWER_INDEX = 2  # m15 R7, measured: only index 2 moves the button
+POWER_STATIC_TEMPO = 1  # higher flickers in the power states (docs/m17-r4.md)
 # Which ELC index lights what is per model (data/models/). On the m15 R7,
 # measured with a camera: 3 = lid logo, 0 and 1 = the two rear-strip channels.
 
@@ -90,19 +94,6 @@ def _control(kind, target=(0x00, 0xFF)):
     return _elc(0x03, 0x21, 0x00, kind, *target)
 
 
-def elc_zone_colors(pairs):
-    """setOneColor (0x27) for the non-power zones, one command per color.
-    pairs: [(zone_id, (r, g, b))]. Measured on the lid logo and rear strip."""
-    by_color = {}
-    for zid, rgb in pairs:
-        by_color.setdefault(tuple(rgb), []).append(zid)
-    out = [_control(0x04), _control(0x01)]
-    for (r, g, b), ids in by_color.items():
-        out.append(_elc(0x03, 0x27, r, g, b, 0x00, len(ids), *ids))
-    out.append(_control(0x03))
-    return out
-
-
 # Chassis actions (AlienFX-SDK SetV4Action): colorSel 0x23 on a light index,
 # then colorSet 0x24 with up to 3 actions of 8 bytes, repeated for more:
 #   [type, duration ms (16-bit BE), tempo (16-bit BE), R, G, B]
@@ -113,12 +104,14 @@ def elc_zone_colors(pairs):
 # Measured here (2026-10-07): a 2-step morph of 207 ms steps loops in 0.42 s
 # on the lid logo, while the very same actions on the power button loop in
 # 3.0 s: power steps are scaled down by POWER_SLOWDOWN.
-# Static color is the sequence measured on camera (power button, 13:16-13:50).
+# Static color: 2000 ms, tempo 250 (power button: tempo 1, POWER_STATIC_TEMPO).
 # Other effects are morph loops through keyframes (effects.chassis_frames).
 ZONE_EFFECTS = ("static", "pulse", "morph")
 ACTIONS_PER_PACKET = 3
 ELC_COMMAND_TIME = 0.064  # s per command, measured
-POWER_SLOWDOWN = 3.0 / 0.42  # measured once, on the m15 R7
+ELC_SELECT_MAX = ELC_SIZE - 6  # zone ids in one colorSel (report id + 5 header bytes)
+POWER_SLOWDOWN = 3.0 / 0.42  # measured once, on the m15 R7; a model can set its own (power_slowdown)
+POWER_MAX_TEMPO = 35  # what POWER_SLOWDOWN gives anyway; morph is clean at 30 on the m17 R4
 TEMPO_RANGE = (15, 250)  # AWCC: 100..250; OpenRGB goes down to 15 for spectrum
 
 
@@ -150,27 +143,49 @@ def _color_sets(actions):
 
 
 def elc_zone_effects(items):
-    """Animated non-power zones. items: [(zone_id, effect)]."""
-    out = [_control(0x04), _control(0x01)]
+    """The non-power zones, in one transaction. items: [(zone_id, effect)].
+    Zones with the same actions share one colorSel. Plain colors are static
+    actions: setOneColor (0x27) leaves a running effect in place."""
+    groups = {}
     for zid, effect in items:
-        out += [_elc(0x03, 0x23, 0x01, 0x00, 0x01, zid), *_color_sets(v4_actions(effect))]
+        groups.setdefault(tuple(map(tuple, v4_actions(effect))), []).append(zid)
+    out = [_control(0x04), _control(0x01)]
+    for actions, ids in groups.items():
+        for i in range(0, len(ids), ELC_SELECT_MAX):
+            chunk = ids[i : i + ELC_SELECT_MAX]
+            out += [_elc(0x03, 0x23, 0x01, 0x00, len(chunk), *chunk), *_color_sets(actions)]
     out.append(_control(0x03))
     return out
 
 
-def elc_power(rgb, effect=None, index=POWER_INDEX):
+def _power_color_sets(rgb, effect, slowdown):
+    actions = v4_actions(effect or {"name": "static", "c1": rgb}, slowdown)
+    if len(actions) == 1 and actions[0][0] == 0x00:  # static: see POWER_STATIC_TEMPO
+        actions[0][3:5] = 0x00, POWER_STATIC_TEMPO
+    for a in actions:
+        a[3:5] = 0x00, min(POWER_MAX_TEMPO, a[3] << 8 | a[4])
+    return _color_sets(actions)
+
+
+def elc_power(rgb, effect=None, index=POWER_INDEX, battery=None, sleep=None, slowdown=POWER_SLOWDOWN):
     """Program the power button for every power state (32 commands, ~2 s:
     the controller takes 64 ms per command; 6 more for a 6-keyframe loop).
-    Static color measured at 13:50; effects reuse the same frame, not
-    camera-verified."""
-    color_sets = _color_sets(v4_actions(effect or {"name": "static", "c1": rgb}, POWER_SLOWDOWN))
+    The sequence was measured on camera on the m15 R7; effects reuse it."""
+    ac_sets = _power_color_sets(rgb, effect, slowdown)
+    # battery, sleep: (rgb, effect) for the battery / sleep states; None = as awake on AC
+    battery_sets = _power_color_sets(*battery, slowdown) if battery else ac_sets
+    sleep_sets = _power_color_sets(*sleep, slowdown) if sleep else None
     out = [_control(0x03)]
     for state in POWER_STATES:
+        if sleep_sets and state in SLEEP_STATES:
+            sets = sleep_sets
+        else:
+            sets = battery_sets if state in BATTERY_STATES else ac_sets
         out += [
             _elc(0x03, 0x22, 0x00, 0x04, 0x00, state),  # remove
             _elc(0x03, 0x22, 0x00, 0x01, 0x00, state),  # start
             _elc(0x03, 0x23, 0x01, 0x00, 0x01, index),
-            *color_sets,
+            *sets,
             _elc(0x03, 0x22, 0x00, 0x02, 0x00, state),  # finish + save
         ]
     out.append(_control(0x05))  # play

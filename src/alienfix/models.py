@@ -40,6 +40,8 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 MAX_ZONES = 32
 MAX_INDEX = {"elc": 31, "wmi": 7}
 USB_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
+# power-battery / power-sleep: the power zone's colors on battery / asleep
+POWER_ROLES = ("power", "power-battery", "power-sleep")
 
 
 def check(m):
@@ -81,10 +83,17 @@ def check(m):
         phase = z.get("rainbow_phase", 0)
         if isinstance(phase, bool) or not isinstance(phase, (int, float)) or not 0 <= phase < 1:
             raise Invalid(f"{m['id']}/{z['id']}: rainbow_phase")
-        if z.get("role") not in (None, "power"):
+        if z.get("role") not in (None, *POWER_ROLES):
             raise Invalid(f"{m['id']}/{z['id']}: role")
-        if z.get("role") == "power" and z["controller"] != "elc":
+        same_index = [o.get("role") for o in zones if o.get("index") == z.get("index")]
+        role = z.get("role")
+        if role in POWER_ROLES[1:] and (same_index.count("power") != 1 or same_index.count(role) != 1):
+            raise Invalid(f"{m['id']}/{z['id']}: {role} needs one power zone on its index, and only one")
+        if z.get("role") in POWER_ROLES and z["controller"] != "elc":
             raise Invalid(f"{m['id']}/{z['id']}: power role needs the elc controller")
+    s = m.get("power_slowdown", 1)  # power-state steps run this many times slower than sent
+    if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0.1 <= s <= 20:
+        raise Invalid(f"{m['id']}: power_slowdown")
     if not all(isinstance(u, str) and USB_RE.match(u) for u in m.get("usb", [])):
         raise Invalid(f"{m['id']}: usb")
     if kb["type"] == "zones" and not any(z.get("group") == "keyboard" for z in zones):

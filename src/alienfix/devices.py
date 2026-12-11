@@ -225,14 +225,11 @@ class Hardware:
         self.kb.send([protocol.kb_brightness(brightness)])
 
     # ---- AW-ELC -------------------------------------------------------------
-    def zones(self, pairs):
-        self.elc.send(protocol.elc_zone_colors(pairs))
-
     def zone_effects(self, items):
         self.elc.send(protocol.elc_zone_effects(items))
 
-    def power(self, rgb, effect=None, index=protocol.POWER_INDEX):
-        self.elc.send(protocol.elc_power(rgb, effect, index))
+    def power(self, rgb, effect=None, index=protocol.POWER_INDEX, battery=None, sleep=None, slowdown=None):
+        self.elc.send(protocol.elc_power(rgb, effect, index, battery, sleep, slowdown or protocol.POWER_SLOWDOWN))
 
     # ---- legacy AlienFX -----------------------------------------------------
     def legacy_zones(self, pairs):

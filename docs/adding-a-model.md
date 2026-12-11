@@ -53,6 +53,17 @@ alienfix zones         # zones of the active model
   - `role: "power"` programs the light through the power-state sequence (each
     power state), which is the only path that moved the m15 R7 power button.
     Use it only for a real power button.
+  - `role: "power-battery"` (optional) on a second zone with the same `index`
+    gives the power button its own color on battery: that zone fills states
+    `0x5E`-`0x60`, the `power` zone `0x5B`-`0x5D` (battery and AC states in
+    AlienFX-SDK order; only `0x5C` on AC and `0x5F` on battery were seen on a
+    machine). Without it all states get the `power` zone's color.
+  - `role: "power-sleep"` (optional), likewise: the color while asleep,
+    states `0x5B` and `0x5E`. Black turns the button off in sleep. Without it
+    the button keeps its awake color.
+  - `power_slowdown` (optional, model level): how many times slower than sent
+    the power button runs its steps. Default 7.14, measured on the m15 R7;
+    the m17 R4 runs them at the time sent (1).
   - `verified: true` only for what you saw with your own eyes. Add a `note` for
     anything partial.
 - `support`: `verified` is reserved for machines checked with a camera or
